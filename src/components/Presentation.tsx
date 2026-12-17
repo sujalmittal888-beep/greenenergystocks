@@ -35,7 +35,7 @@ export function PresentationBar() {
     communities: ['Louvain communities on the variable network; Guimerà–Amaral z–P roles.', 'With this few nodes z ≥ 2.5 is rarely attainable — the page reports the actual maximum instead of forcing a “hub”.'],
     path: ['Paper 2’s risk-weighted routing, repurposed: cheapest directed chain where cost falls with dependency strength and with evidence.', 'It is a statistical association path — not a causal claim.'],
     ml: v ? [`Walk-forward, 2015–2023, ${ml!.meta.nRows} rows. Best naive RMSE ${fmt(v.baseRmse)}; best model ${MODEL_LABELS[ml!.reg.best]} at ${fmt(ml!.reg.wf.net.pooled[ml!.reg.best].rmse)}.`, `${v.models.filter((m) => m.beatsReg).length} of ${v.models.length} models beat the baseline on regression, ${v.models.filter((m) => m.beatsCls).length} on classification. Network features helped RMSE for ${v.models.filter((m) => m.netHelpsReg).length} of ${v.models.length}.`, 'The value here is the validation design, not a forecasting claim.'] : ['The ML lab trains in the browser (one to three minutes); results appear when it finishes.', 'No random splits: walk-forward and leave-one-country-out only.'],
-    country: [], correlation: [], methods: [],
+    country: [], correlation: [], methods: [], leadlag: [],
   };
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex flex-col items-center gap-2 p-3">

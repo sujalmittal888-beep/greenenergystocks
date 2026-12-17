@@ -13,7 +13,7 @@ const ROUTES: Record<PageId, React.LazyExoticComponent<ComponentType>> = {
   overview: lazy(() => import('./pages/Overview')), explorer: lazy(() => import('./pages/Explorer')), country: lazy(() => import('./pages/CountryLens')),
   correlation: lazy(() => import('./pages/Correlation')), network: lazy(() => import('./pages/NetworkPage')), mst: lazy(() => import('./pages/MstPage')),
   time: lazy(() => import('./pages/TimeMachine')), communities: lazy(() => import('./pages/Communities')), path: lazy(() => import('./pages/ShockPath')),
-  ml: lazy(() => import('./pages/MLLab')), methods: lazy(() => import('./pages/Methods')),
+  ml: lazy(() => import('./pages/MLLab')), leadlag: lazy(() => import('./pages/LeadLag')), methods: lazy(() => import('./pages/Methods')),
 };
 /** A failed view says so instead of leaving a blank screen. */
 class ViewBoundary extends Component<{ children: ReactNode }, { error: string | null }> {

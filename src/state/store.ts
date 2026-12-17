@@ -7,7 +7,7 @@ export const PAGES = [
   { id: 'overview', label: 'Overview', key: '1' }, { id: 'explorer', label: 'Data Explorer', key: '2' }, { id: 'country', label: 'Country Lens', key: '3' },
   { id: 'correlation', label: 'Correlation Lab', key: '4' }, { id: 'network', label: 'Dependency Network', key: '5' }, { id: 'mst', label: 'MST & Centrality', key: '6' },
   { id: 'time', label: 'Time Machine', key: '7' }, { id: 'communities', label: 'Communities & Roles', key: '8' }, { id: 'path', label: 'Shock Path Finder', key: '9' },
-  { id: 'ml', label: 'ML Forecast Lab', key: '0' }, { id: 'methods', label: 'Methods & Papers', key: 'm' },
+  { id: 'ml', label: 'ML Forecast Lab', key: '0' }, { id: 'leadlag', label: 'Lead–Lag Lab', key: 'l' }, { id: 'methods', label: 'Methods & Papers', key: 'm' },
 ] as const;
 export type PageId = (typeof PAGES)[number]['id'];
 export type Outlier = 'raw' | 'winsor' | 'symlog';

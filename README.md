@@ -22,6 +22,7 @@ npm run build      # type-check + production build into dist/
 npm run preview    # serve dist/ on http://localhost:4173
 npm run test:e2e   # Playwright smoke test of every page (first: npx playwright install chromium)
 npm run findings   # print the computed findings report (also writes FINDINGS.md)
+npm run leadlag    # country-wise lead-lag + ML analysis → public/results/leadlag.json (needs pandas, statsmodels, scikit-learn, xgboost)
 ```
 
 Node 20+ is required. The build is fully static (`base: './'`), so `dist/` deploys as-is to Vercel, Netlify or
@@ -41,6 +42,7 @@ GitHub Pages. Routing lives in the URL hash, so no server rewrites are needed.
 | Communities & Roles | Louvain-coloured network and the z–P role cartography |
 | Shock Path Finder | Dijkstra on the directed network with strength/evidence weights, alternatives list |
 | ML Forecast Lab | Baselines vs ridge, Random Forest, gradient boosting and an MLP; walk-forward + leave-one-country-out; ablation; importance; alert table |
+| Lead–Lag Lab | Country-wise, two-way analysis of GEGG vs GDP growth (RO1), capital adequacy (RO2), external finance (RO3) and foreign portfolio investment (RO4): which series moves first (one-lag Granger test + lagged Kendall τ, both directions) and whether each series improves walk-forward ML forecasts of the other (Ridge, Random Forest, XGBoost, SVR, MLP; trained on earlier years, tested 2016–2023). Results come from `scripts/leadlag.py` → `public/results/leadlag.json` |
 | Methods & Papers | Every formula (KaTeX) with a plain-English reading, caveats, limitations, references |
 
 Global controls (country, period preset or custom range, variable-set toggles, outlier mode, window length, theme …)

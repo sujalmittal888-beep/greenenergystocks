@@ -1,5 +1,5 @@
 import * as RSlider from '@radix-ui/react-slider';
-import { Activity, Binary, BookOpen, Database, Eye, Flag, GitBranch, Globe2, Grid3x3, Moon, Network, Presentation, Route, Search, Share2, Sun, Timer, Upload, Waypoints } from 'lucide-react';
+import { Activity, ArrowLeftRight, Binary, BookOpen, Database, Eye, Flag, GitBranch, Globe2, Grid3x3, Moon, Network, Presentation, Route, Search, Share2, Sun, Timer, Upload, Waypoints } from 'lucide-react';
 import { useRef, type ReactNode } from 'react';
 import { GEGG_EXPANSION, PERIODS, YEAR_MAX, YEAR_MIN } from '@/data/constants';
 import { parseWorkbook } from '@/data/loader';
@@ -7,7 +7,7 @@ import { PAGES, useApp, type Outlier, type PageId } from '@/state/store';
 import { Btn, Seg, Toggle, cn } from './ui';
 
 const ICONS: Record<PageId, typeof Activity> = {
-  overview: Globe2, explorer: Database, country: Flag, correlation: Grid3x3, network: Network, mst: GitBranch, time: Timer, communities: Waypoints, path: Route, ml: Binary, methods: BookOpen,
+  overview: Globe2, explorer: Database, country: Flag, correlation: Grid3x3, network: Network, mst: GitBranch, time: Timer, communities: Waypoints, path: Route, ml: Binary, leadlag: ArrowLeftRight, methods: BookOpen,
 };
 
 export async function loadFile(file: File) {
