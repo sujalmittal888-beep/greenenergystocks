@@ -13,11 +13,15 @@ For every country (India, Indonesia, Malaysia, Philippines, Thailand, Vietnam; 2
 every GEGG source and every objective, the script runs two independent checks:
 
   A. Lead-lag statistics (which series moves first?)
-     1. Lagged Kendall rank correlation tau between X(t) and Y(t+k), k = -2..+2.
-     2. Granger-style test with one lag, in both directions:
-          Y(t) = a + b*Y(t-1) + c*X(t-1)   ->  p-value of c  ("X moves first")
-     A small p-value (< 0.10, because each country has at most 23 years) means the
-     past of one series helps explain the other beyond that series' own past.
+     1. Granger causality test with TWO lags, in both directions (manuscript settings):
+          Y(t) = a + b1*Y(t-1) + b2*Y(t-2) + c1*X(t-1) + c2*X(t-2)
+          H0: c1 = c2 = 0 (joint F-test). Rejecting H0 means "X moves first".
+        Series are used in their raw units (GEGG = % growth, no signed log). Before testing,
+        each country's series is checked with the ADF test (H0: unit root) and the KPSS test
+        (H0: stationary), both at 5%. A series counts as stationary only if ADF rejects AND
+        KPSS does not reject; otherwise it is differenced and re-tested (at most twice).
+        Verdicts use p < 0.10 because each country has at most 23 years.
+     2. Lagged Kendall rank correlation tau between X(t) and Y(t+k), k = -2..+2 (second check).
 
   B. Machine learning, trained on earlier years and tested on later years
      Walk-forward: to forecast year T (2016..2023) every model is trained only on years < T
@@ -40,6 +44,7 @@ from pathlib import Path
 import numpy as np, pandas as pd
 from scipy.stats import kendalltau
 import statsmodels.api as sm
+from statsmodels.tsa.stattools import adfuller, kpss
 from sklearn.linear_model import Ridge
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.svm import SVR
@@ -67,7 +72,10 @@ IND = {
     "fxchg": ("Exchange rate change", "level", "RO3*", "Exchange-rate change (supplementary)"),
 }
 ALPHA = 0.10            # significance level used for country-level verdicts (small samples)
-MIN_N = 10              # minimum complete observations for a country-level test
+MIN_N = 12              # minimum complete observations for a country-level Granger test (2 lags -> 5 parameters)
+LAGS = 2                # Granger lag order (manuscript setting)
+STAT_ALPHA = 0.05       # ADF / KPSS significance level
+MAX_DIFF = 2            # difference at most twice
 TEST_YEARS = list(range(2016, 2024))
 SEED = 2023
 
@@ -94,29 +102,74 @@ def lag_tau(x, y, k):
     r = kendalltau(d.x, d.y)
     return float(r.statistic), float(r.pvalue), len(d)
 
-def granger(cause, effect):
-    """effect(t) = a + b*effect(t-1) + c*cause(t-1); returns (c, p-value of c, n)."""
-    d = pd.DataFrame({"y": effect, "ylag": effect.shift(1), "xlag": cause.shift(1)}).dropna()
-    if len(d) < MIN_N or d.xlag.std() == 0:
-        return None, None, len(d)
-    m = sm.OLS(d.y, sm.add_constant(d[["ylag", "xlag"]])).fit()
-    return float(m.params["xlag"]), float(m.pvalues["xlag"]), len(d)
+def raw(country, key):
+    """Raw series in its own units: GEGG % growth (no signed log) or the indicator as given."""
+    g = df[df.Country == country].set_index("Year")
+    col = GEGG[key] if key in GEGG else IND[key][0]
+    return g[col].astype(float).reindex(range(int(df.Year.min()), int(df.Year.max()) + 1))
 
-def granger_pooled(src, ind, cause_is_gegg):
-    """Pooled six-country version with country dummies (context row)."""
+_STAT = {}
+def stationarity(country, key):
+    """ADF + KPSS at 5%: difference until ADF rejects a unit root and KPSS does not reject
+    stationarity (at most MAX_DIFF times). Returns (d, adf_p, kpss_p, n, status)."""
+    if (country, key) in _STAT: return _STAT[(country, key)]
+    s = raw(country, key); res = None
+    for d in range(MAX_DIFF + 1):
+        x = s.copy()
+        for _ in range(d): x = x.diff()
+        x = x.dropna()
+        if len(x) < 10 or x.std() == 0:
+            res = (d, None, None, len(x), "too short"); break
+        adf_p = float(adfuller(x.values, regression="c", maxlag=2, autolag="AIC")[1])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            kpss_p = float(kpss(x.values, regression="c", nlags="auto")[1])
+        if adf_p < STAT_ALPHA and kpss_p >= STAT_ALPHA:
+            res = (d, adf_p, kpss_p, len(x), "stationary"); break
+        res = (d, adf_p, kpss_p, len(x), "non-stationary")
+    if res[4] == "non-stationary" and res[0] == MAX_DIFF: res = (*res[:4], "still non-stationary after 2 differences")
+    _STAT[(country, key)] = res
+    return res
+
+def tested(country, key):
+    """Series as used in the Granger test: raw units, differenced d times per ADF/KPSS."""
+    d = stationarity(country, key)[0]; x = raw(country, key)
+    for _ in range(d): x = x.diff()
+    return x
+
+def lagframe(cause, effect):
+    d = pd.DataFrame({"y": effect})
+    for k in range(1, LAGS + 1):
+        d[f"y{k}"] = effect.shift(k); d[f"x{k}"] = cause.shift(k)
+    return d.dropna()
+
+def ftest(d, extra=None):
+    ys = [f"y{k}" for k in range(1, LAGS + 1)]; xs = [f"x{k}" for k in range(1, LAGS + 1)]
+    X = d[ys + xs] if extra is None else pd.concat([d[ys + xs], extra], axis=1)
+    m = sm.OLS(d.y, sm.add_constant(X)).fit()
+    t = m.f_test(", ".join(f"{x} = 0" for x in xs))
+    return float(np.squeeze(t.fvalue)), float(np.squeeze(t.pvalue)), float(sum(m.params[x] for x in xs)), int(t.df_denom)
+
+def granger(cause_key, effect_key, country):
+    """Two-lag Granger test, cause -> effect, on the ADF/KPSS-tested series. Returns (sum of cause-lag
+    coefficients, p, n, F, df_denom)."""
+    d = lagframe(tested(country, cause_key), tested(country, effect_key))
+    if len(d) < MIN_N or d[[f"x{k}" for k in range(1, LAGS + 1)]].std().min() == 0:
+        return None, None, len(d), None, None
+    F, p, b, dfd = ftest(d)
+    return b, p, len(d), F, dfd
+
+def granger_pooled(cause_key, effect_key):
+    """Pooled six-country version (each country's series differenced per its own ADF/KPSS result),
+    with a separate constant per country."""
     parts = []
     for c in COUNTRIES:
-        x, y = series(c, src), series(c, ind)
-        cause, effect = (x, y) if cause_is_gegg else (y, x)
-        d = pd.DataFrame({"y": effect, "ylag": effect.shift(1), "xlag": cause.shift(1)}).dropna()
-        d["country"] = c
-        parts.append(d)
+        d = lagframe(tested(c, cause_key), tested(c, effect_key)); d["country"] = c; parts.append(d)
     d = pd.concat(parts)
     if len(d) < MIN_N or d.country.nunique() < 2:
-        return None, None, len(d)
-    X = pd.concat([d[["ylag", "xlag"]], pd.get_dummies(d.country, drop_first=True, dtype=float)], axis=1)
-    m = sm.OLS(d.y, sm.add_constant(X)).fit()
-    return float(m.params["xlag"]), float(m.pvalues["xlag"]), len(d)
+        return None, None, len(d), None, None
+    F, p, b, dfd = ftest(d, pd.get_dummies(d.country, drop_first=True, dtype=float))
+    return b, p, len(d), F, dfd
 
 def verdict(p_xy, p_yx, taus):
     """Plain-language answer to 'which series moves first?'."""
@@ -141,30 +194,34 @@ for src in GEGG:
     for ind in IND:
         for c in COUNTRIES + ["Pooled"]:
             if c == "Pooled":
-                b1, p1, n1 = granger_pooled(src, ind, True)
-                b2, p2, n2 = granger_pooled(src, ind, False)
+                b1, p1, n1, F1, f1 = granger_pooled(src, ind)
+                b2, p2, n2, F2, f2 = granger_pooled(ind, src)
                 taus = {}
-                xs = pd.concat([series(cc, src).rename(cc) for cc in COUNTRIES], axis=1)
-                ys = pd.concat([series(cc, ind).rename(cc) for cc in COUNTRIES], axis=1)
+                xs = pd.concat([tested(cc, src).rename(cc) for cc in COUNTRIES], axis=1)
+                ys = pd.concat([tested(cc, ind).rename(cc) for cc in COUNTRIES], axis=1)
                 for k in (-2, -1, 0, 1, 2):
                     xx = xs.stack(); yy = ys.shift(-k).stack()
                     d = pd.concat([xx.rename("x"), yy.rename("y")], axis=1).dropna()
                     taus[k] = (float(kendalltau(d.x, d.y).statistic), float(kendalltau(d.x, d.y).pvalue), len(d)) if len(d) >= 6 else (None, None, len(d))
             else:
-                x, y = series(c, src), series(c, ind)
-                b1, p1, n1 = granger(x, y)
-                b2, p2, n2 = granger(y, x)
+                x, y = tested(c, src), tested(c, ind)
+                b1, p1, n1, F1, f1 = granger(src, ind, c)
+                b2, p2, n2, F2, f2 = granger(ind, src, c)
                 taus = {k: lag_tau(x, y, k) for k in (-2, -1, 0, 1, 2)}
             v, vtext = verdict(p1, p2, taus)
             row = dict(gegg=src, indicator=ind, objective=IND[ind][2], country=c,
-                       granger_gegg_to_ind_coef=b1, granger_gegg_to_ind_p=p1, n_gegg_to_ind=n1,
-                       granger_ind_to_gegg_coef=b2, granger_ind_to_gegg_p=p2, n_ind_to_gegg=n2,
+                       granger_gegg_to_ind_coef=b1, granger_gegg_to_ind_p=p1, n_gegg_to_ind=n1, granger_gegg_to_ind_F=F1, granger_gegg_to_ind_df=f1,
+                       granger_ind_to_gegg_coef=b2, granger_ind_to_gegg_p=p2, n_ind_to_gegg=n2, granger_ind_to_gegg_F=F2, granger_ind_to_gegg_df=f2,
+                       d_gegg=None if c == "Pooled" else stationarity(c, src)[0], d_ind=None if c == "Pooled" else stationarity(c, ind)[0],
                        verdict=v, verdict_text=vtext)
             for k, (t, p, n) in taus.items():
                 row[f"tau_lag{k:+d}"] = t; row[f"tau_lag{k:+d}_p"] = p; row[f"tau_lag{k:+d}_n"] = n
             stat_rows.append(row)
 stats = pd.DataFrame(stat_rows)
 stats.to_csv(OUT / "leadlag_stats.csv", index=False)
+stat_tab = pd.DataFrame([dict(country=c, series=k, d=r[0], adf_p=r[1], kpss_p=r[2], n=r[3], status=r[4])
+                         for (c, k), r in sorted(_STAT.items())])
+stat_tab.to_csv(OUT / "leadlag_stationarity.csv", index=False)
 print("lead-lag statistics:", len(stats), "rows")
 
 # ---------------------------------------------------------------- B. walk-forward machine learning
@@ -269,7 +326,9 @@ out = {
     "meta": {"source": SRC.name, "rows": int(len(df)), "alpha": ALPHA, "min_n": MIN_N, "test_years": TEST_YEARS,
              "countries": COUNTRIES, "gegg": GEGG, "indicators": {k: {"col": v[0], "transform": v[1], "objective": v[2], "label": v[3]} for k, v in IND.items()},
              "ml_sources": ML_SOURCES, "models": list(models()), "advanced_models": ADV,
-             "generated_by": "scripts/leadlag.py"},
+             "generated_by": "scripts/leadlag.py",
+             "granger": {"lags": LAGS, "min_n": MIN_N, "stationarity": "ADF (H0 unit root) and KPSS (H0 stationary) at 5%; difference until ADF rejects and KPSS does not (max 2)", "transform": "raw units, no signed log"}},
+    "stationarity": [{k: clean(v) for k, v in r.items()} for r in stat_tab.to_dict("records")],
     "stats": [{k: clean(v) for k, v in r.items()} for r in stats.to_dict("records")],
     "ml": [{k: clean(v) for k, v in r.items()} for r in ml.to_dict("records")],
     "pred": [{k: clean(v) for k, v in r.items()} for r in preds[(preds.model.isin(["XGBoost", "Random forest"]))].to_dict("records")],

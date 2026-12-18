@@ -1,6 +1,6 @@
 /**
  * Lead–Lag Lab: country-wise, two-way analysis of GEGG and four macro-financial indicators.
- *  - Which series moves first? (lagged Kendall τ + one-lag Granger test, both directions)
+ *  - Which series moves first? (two-lag Granger test on ADF/KPSS-stationary series, both directions; lagged Kendall τ as a second check)
  *  - Does the other series help machine-learning models forecast later years? (walk-forward, 2016–2023)
  * Statistics and ML are computed by scripts/leadlag.py → public/results/leadlag.json.
  * The time-series chart is drawn live from the loaded workbook.
@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { EChart, axis, base, type Opt } from '@/components/charts/EChart';
 import { Badge, LowN, Note, PageHead, Panel, Seg, Stat, cn } from '@/components/ui';
-import { VAR, type VarKey } from '@/data/constants';
+import { type VarKey } from '@/data/constants';
 import { fmt, mean, sd } from '@/lib/stats';
 import { useColors, usePanel } from '@/state/hooks';
 
@@ -20,7 +20,8 @@ interface StatRow {
 }
 interface MLRow { gegg: string; indicator: string; direction: 'gegg_to_ind' | 'ind_to_gegg'; country: string; median_gain_adv?: number | null; n_models_improved?: number; helps?: boolean; n_test?: number; [k: string]: unknown }
 interface PredRow { country: string; year: number; actual: number; pred: number; model: string; features: 'own' | 'full'; indicator: string; direction: string }
-interface LL { meta: { source: string; rows: number; alpha: number; test_years: number[]; countries: string[]; ml_sources: string[]; models: string[]; advanced_models: string[] }; stats: StatRow[]; ml: MLRow[]; pred: PredRow[]; ml_verdict: { gegg: string; indicator: string; country: string; verdict: Verdict }[] }
+interface StatRec { country: string; series: string; d: number; adf_p: number | null; kpss_p: number | null; n: number; status: string }
+interface LL { stationarity: StatRec[]; meta: { source: string; rows: number; alpha: number; test_years: number[]; countries: string[]; ml_sources: string[]; models: string[]; advanced_models: string[] }; stats: StatRow[]; ml: MLRow[]; pred: PredRow[]; ml_verdict: { gegg: string; indicator: string; country: string; verdict: Verdict }[] }
 
 const SOURCES: { key: VarKey; label: string }[] = [
   { key: 'all', label: 'All RE' }, { key: 'solar', label: 'Solar' }, { key: 'wind', label: 'Wind' }, { key: 'hydro', label: 'Hydro' }, { key: 'bio', label: 'Bio' }, { key: 'geo', label: 'Geo' },
@@ -33,7 +34,6 @@ const OBJ: { ro: string; ind: VarKey; name: string; short: string; how: string; 
   { ro: 'RO3+', ind: 'fxchg', name: 'Exchange-rate change', short: 'FX change', how: 'exchange-rate change, % per year', extra: true },
 ];
 const ROWS = ['India', 'Indonesia', 'Malaysia', 'Philippines', 'Thailand', 'Vietnam', 'Pooled'];
-const slog = (x: number) => Math.sign(x) * Math.log1p(Math.abs(x));
 const pct = (x: number | null | undefined) => (x === null || x === undefined || !Number.isFinite(x) ? '—' : `${x >= 0 ? '+' : '−'}${Math.abs(x * 100).toFixed(0)}%`);
 const pv = (p: number | null | undefined) => (p === null || p === undefined ? '—' : p < 0.001 ? '< 0.001' : p.toFixed(3));
 
@@ -77,7 +77,8 @@ export default function LeadLag() {
   // live: both series for the selected country, in standard-deviation units
   const seriesOpt = useMemo((): Opt => {
     const rows = panel.rows.filter((r) => r.country === country).sort((a, b) => a.year - b.year);
-    const tf = (k: VarKey) => { const v = rows.map((r) => r.v[k]); if (k === 'car' || k === 'bm') return v.map((x, i) => (i && x !== null && v[i - 1] !== null && v[i - 1] !== undefined ? x - v[i - 1]! : null)); return VAR[k].heavy ? v.map((x) => (x === null ? null : slog(x))) : v; };
+    const dOf = (k: VarKey) => data?.stationarity.find((r) => r.country === country && r.series === k)?.d ?? 0;
+    const tf = (k: VarKey) => { let v: (number | null)[] = rows.map((r) => r.v[k]); for (let t = 0; t < dOf(k); t++) v = v.map((x, i) => (i && x !== null && v[i - 1] !== null && v[i - 1] !== undefined ? x - v[i - 1]! : null)); return v; };
     const z = (a: (number | null)[]) => { const f = a.filter((x): x is number => x !== null), m = mean(f), s = sd(f) || 1; return a.map((x) => (x === null ? null : +((x - m) / s).toFixed(3))); };
     const a = z(tf(src)), b = z(tf(ind)), years = rows.map((r) => String(r.year));
     return { ...base(c), legend: { ...base(c).legend, data: [`${srcLabel} growth`, o.name] },
@@ -87,7 +88,7 @@ export default function LeadLag() {
         { name: `${srcLabel} growth`, type: 'line', data: a, connectNulls: false, symbolSize: 5, lineStyle: { width: 2.2, color: c.v(src) }, itemStyle: { color: c.v(src) } },
         { name: o.name, type: 'line', data: b, connectNulls: false, symbolSize: 5, symbol: 'rect', lineStyle: { width: 2.2, color: c.v(ind) }, itemStyle: { color: c.v(ind) } },
       ] };
-  }, [panel, country, src, ind, c, srcLabel, o.name]);
+  }, [panel, country, src, ind, c, srcLabel, o.name, data]);
 
   const lagOpt = useMemo((): Opt | null => {
     if (!S) return null;
@@ -136,6 +137,7 @@ export default function LeadLag() {
 
   if (err) return <div className="p-6"><Note tone="warn">The lead–lag results could not be loaded ({err}). Run <code>python3 scripts/leadlag.py</code> to create public/results/leadlag.json.</Note></div>;
   if (!data) return <div className="grid h-[60vh] place-items-center text-sm text-mute">Loading lead–lag results…</div>;
+  const dTxt = (k: VarKey) => { const r = data.stationarity.find((x) => x.country === country && x.series === k); return !r || r.status === 'too short' ? 'too few years' : r.d === 0 ? 'used as is' : r.d === 1 ? 'differenced once' : 'differenced twice'; };
   const stale = data.meta.source !== panel.source || data.meta.rows !== panel.rows.length;
   const A = ml(src, ind, country, 'gegg_to_ind'), B = ml(src, ind, country, 'ind_to_gegg'), V = S ? GLYPH[S.verdict] : null, MV = mlv(src, ind, country);
 
@@ -165,7 +167,7 @@ export default function LeadLag() {
         ))}
       </div>
 
-      <Panel title={`Who moves first? · ${srcLabel} growth vs each indicator`} subtitle="Arrow = which series moves first (one-lag Granger test, p < 0.10). Faded = weaker evidence (lagged rank correlation only, or same-year link). A filled dot = machine learning agrees on the direction. Click a cell for details.">
+      <Panel title={`Who moves first? · ${srcLabel} growth vs each indicator`} subtitle="Arrow = which series moves first (two-lag Granger test on ADF/KPSS-stationary series, p < 0.10). Faded = weaker evidence (lagged rank correlation only, or same-year link). A filled dot = machine learning agrees on the direction. Click a cell for details.">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[720px] border-separate border-spacing-1.5 text-sm">
             <thead><tr><th className="w-28" />{OBJ.map((x) => <th key={x.ro} className={cn('px-1 text-left text-[11px] font-medium uppercase tracking-wider text-mute', x.extra && 'opacity-70')}>{x.ro}{x.extra ? ' · extra' : ''}<div className="normal-case tracking-normal text-[12px] text-ink">{x.name}</div></th>)}</tr></thead>
@@ -195,14 +197,14 @@ export default function LeadLag() {
       </div>
 
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-        <Stat label="Does GEGG move first?" sub={<>past {srcLabel} → this year's {o.short} · <LowN n={S?.n_gegg_to_ind ?? 0} /></>}>p = {pv(S?.granger_gegg_to_ind_p)}</Stat>
-        <Stat label={`Does ${o.short} move first?`} sub={<>past {o.short} → this year's {srcLabel} · <LowN n={S?.n_ind_to_gegg ?? 0} /></>}>p = {pv(S?.granger_ind_to_gegg_p)}</Stat>
+        <Stat label="Does GEGG move first?" sub={<>last 2 yrs of {srcLabel} → {o.short} · <LowN n={S?.n_gegg_to_ind ?? 0} /></>}>p = {pv(S?.granger_gegg_to_ind_p)}</Stat>
+        <Stat label={`Does ${o.short} move first?`} sub={<>last 2 yrs of {o.short} → {srcLabel} · <LowN n={S?.n_ind_to_gegg ?? 0} /></>}>p = {pv(S?.granger_ind_to_gegg_p)}</Stat>
         <Stat label={`ML: ${srcLabel} → ${o.short}`} sub={hasML ? `${A?.n_models_improved ?? 0} of 4 advanced models improve · ${A?.n_test ?? 0} test forecasts` : 'ML run for All RE, Solar, Wind, Hydro'}>{hasML ? pct(A?.median_gain_adv) : '—'}</Stat>
         <Stat label={`ML: ${o.short} → ${srcLabel}`} sub={hasML ? `${B?.n_models_improved ?? 0} of 4 advanced models improve · ${B?.n_test ?? 0} test forecasts` : 'ML run for All RE, Solar, Wind, Hydro'}>{hasML ? pct(B?.median_gain_adv) : '—'}</Stat>
       </div>
 
       <div className="grid gap-4 xl:grid-cols-2">
-        <Panel title="Both series over time" subtitle={`Each series in its own standard-deviation units so they share one axis. ${srcLabel}: signed log of % growth; ${o.name}: ${o.how}.`}>
+        <Panel title="Both series over time" subtitle={`The two series as tested: raw units, differenced where the ADF/KPSS tests found drift (${srcLabel}: ${dTxt(src)}; ${o.name}: ${dTxt(ind)}), shown in standard-deviation units so they share one axis.`}>
           {country === 'Pooled' ? <Note>Pick a single country to see its two series.</Note> : <EChart option={seriesOpt} height={290} name={`leadlag-series-${country}-${src}-${ind}`} />}
         </Panel>
         <Panel title="Which way does the link lean in time?" subtitle="Kendall τ between the two series when one is shifted 1–2 years ahead. Orange bars: GEGG ahead; teal bars: indicator ahead. Solid = p < 0.10 (* p < 0.10, ** p < 0.05).">
@@ -219,9 +221,9 @@ export default function LeadLag() {
 
       <Panel title="How these results were obtained">
         <div className="grid gap-3 text-xs leading-relaxed text-mute md:grid-cols-3">
-          <p><b className="text-ink">Which moves first (statistics).</b> For each country we ask whether last year's value of one series helps explain this year's value of the other, after allowing for that series' own past (a one-lag Granger test, both directions). With at most 23 years per country we flag p &lt; 0.10. Lagged rank correlations (τ) are a second, simpler check.</p>
-          <p><b className="text-ink">Machine learning (earlier → later years).</b> Ridge, Random Forest, XGBoost, Support Vector Regression and a neural network (MLP) forecast next year's value. To forecast year T they are trained only on years before T (2016–2023 tested). Each model is run with its own past only, and with the other series' past added; a lower error means the other series carries useful early information.</p>
-          <p><b className="text-ink">Read with care.</b> These are timing patterns, not proof of cause. Capital adequacy and money-to-reserves are used as yearly changes; GEGG as a signed log of % growth so a +4,864% year cannot dominate. Indonesia has no portfolio-investment data. Full code: <code>scripts/leadlag.py</code>.</p>
+          <p><b className="text-ink">Which moves first (statistics).</b> Each country's series is first checked with the ADF and KPSS tests (5%) and differenced, at most twice, until both agree it does not drift. Then a two-lag Granger test asks whether the last two years of one series help explain the other beyond its own last two years (joint F-test, both directions). With at most 21 usable years per country we flag p &lt; 0.10 and need at least 12 complete years. Lagged rank correlations (τ) are a second, simpler check.</p>
+          <p><b className="text-ink">Machine learning (earlier → later years).</b> Ridge, Random Forest, XGBoost, Support Vector Regression and a neural network (MLP) forecast next year's value. To forecast year T they are trained only on years before T (2016–2023 tested). Each model is run with its own past only, and with the other series' past added; a lower error means the other series carries useful early information. (The ML inputs are unchanged: GEGG as a signed log of % growth.)</p>
+          <p><b className="text-ink">Read with care.</b> These are timing patterns, not proof of cause. Series are used in raw units (no signed log), so a few extreme growth years can weigh heavily; differencing and two lags cost years, so capital adequacy is testable in only a few countries. Indonesia has no portfolio-investment data. Full code: <code>scripts/leadlag.py</code>.</p>
         </div>
       </Panel>
     </div>
